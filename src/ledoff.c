@@ -48,7 +48,7 @@ typedef int  (__cdecl *FN_THIS_BOOL)(void *self);
 #ifdef LEDOFF_DEBUG
 static void trace(const char *msg)
 {
-    FILE *f = fopen("C:////Users////Public////ledoff_trace.txt", "a");
+    FILE *f = fopen("C:\\Users\\Public\\ledoff_trace.txt", "a");
     if (!f) return;
     fprintf(f, "%lu %s\n", GetTickCount(), msg);
     fclose(f);

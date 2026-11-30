@@ -12,7 +12,14 @@
 
 本文里的**结构体偏移、全局单例地址、报文格式、哪个函数是空壳**，全部是针对下面「[分析基准](#分析基准dll-指纹)」那张表所列的**具体 DLL 二进制**实测得出的，不是通用规范。
 
-厂商更新 iGame Center 后，这些数字**可能立刻失效**，而且**不会报错**——DLL 依然会返回 `true`，只是灯不动。表现就是程序返回 `5`（枚举不到设备）或 `6`（指令没发出去）。
+厂商更新 iGame Center 后，这些数字**可能立刻失效**，而且**不会报错**——DLL 依然会返回 `true`，只是灯不动。
+
+失效的表现有两种，后者更麻烦：
+
+- 程序返回 `5`（枚举不到设备）或 `6`（指令没发出去）——**明确报错，好查**
+- 程序返回 `0`（自认为成功）但灯还亮着——**不报错，退出码会骗你**
+
+所以判断成败要看硬件，不要只看退出码。
 
 如果你手上的 DLL 指纹和下表不一致，请直接跳到「[失效之后怎么办](#失效之后怎么办)」，不要照着改代码。
 
@@ -20,8 +27,28 @@
 
 ---
 
+## 灯不灭了？先跑这三条
+
+开机自动运行的程序没有窗口，退出码要去计划任务里读——**它是唯一能指出断在哪一层的线索**。
+
+```powershell
+# 1. 退出码：断在哪一层
+Get-ScheduledTaskInfo -TaskName GpuLedOff_Boot | Select-Object LastRunTime, LastTaskResult
+
+# 2. 指纹：手上的 DLL 是不是同一批
+Get-FileHash -Algorithm MD5 C:\ProgramData\GpuLedOff\iGameAPI\iGameMBoard.dll
+
+# 3. 细看：换调试版，跑完读 C:\Users\Public\ledoff_trace.txt
+gcc -O2 -g -mwindows -DLEDOFF_DEBUG -o GpuLedOff.exe src/ledoff.c
+```
+
+退出码含义见「[退出码](#退出码)」，按层排查的完整步骤见「[失效之后怎么办](#失效之后怎么办)」。
+
+---
+
 ## 目录
 
+- [灯不灭了？先跑这三条](#灯不灭了先跑这三条)
 - [它解决什么问题](#它解决什么问题)
 - [原理（关键发现）](#原理关键发现)
 - [目录结构](#目录结构)
@@ -31,6 +58,8 @@
 - [两个必须知道的硬件特性](#两个必须知道的硬件特性)
 - [兼容性](#兼容性)
 - [退出码](#退出码)
+- [分析基准：DLL 指纹](#分析基准dll-指纹)
+- [失效之后怎么办](#失效之后怎么办)
 - [技术细节](#技术细节)
   - [1. 调用链总览](#1-调用链总览)
   - [2. 最关键的坑：Set 只改内存，不发数据](#2-最关键的坑set-只改内存不发数据)
@@ -41,8 +70,6 @@
   - [7. 引擎线程与崩溃](#7-引擎线程与崩溃)
   - [8. 为什么不用"开机启动 + SYSTEM"](#8-为什么不用开机启动--system)
   - [9. 分析工具](#9-分析工具)
-- [分析基准：DLL 指纹](#分析基准dll-指纹)
-- [失效之后怎么办](#失效之后怎么办)
 - [实现上值得一提的两个细节](#实现上值得一提的两个细节)
 - [免责声明](#免责声明)
 - [许可](#许可)
@@ -264,6 +291,98 @@ Register-ScheduledTask -TaskName 'GpuLedOff_Boot' -Action $act -Trigger $trg -Pr
 | 4 | DLL 加载失败或导出函数缺失 |
 | 5 | 枚举不到灯控设备 |
 | 6 | 设备在，但指令没能发出去 |
+
+---
+
+## 分析基准：DLL 指纹
+
+本项目所有偏移都基于下面这份二进制。**用之前先比一下 MD5**，不一致就说明布局可能已经变了。
+
+| DLL | 大小 | MD5 |
+|---|---|---|
+| iGameGCard.dll | 214,640 | `bc4af66b4f3ba1d8f4f6be1ce7258093` |
+| iGameMBoard.dll | 536,688 | `284d5332610f1d86c53de7bede505a65` |
+| iGameRGBDevice.dll | 211,568 | `8095158d67efa16490b3178b7f2eb508` |
+| iGameEasyCalc.dll | 291,952 | `c6569cab724856c4834fbb55cf5e5ff0` |
+| iGameUSBHID.dll | 254,576 | `3a985969a6a4ea3ae70cf7c7953460a8` |
+| iGameAPI.NVAPI.dll | 348,272 | `7ec795beab2b72b62d43175871f16a2b` |
+
+这些 DLL 没有版本资源（`FileVersion` 为空），所以只能用指纹定位，没法写"适用于 2.x.x"。
+
+核对自己的文件：
+
+```powershell
+Get-FileHash -Algorithm MD5 C:\path\to\iGameAPI\iGameMBoard.dll
+```
+
+---
+
+## 失效之后怎么办
+
+换了一份 DLL、灯不灭了，按这个顺序查：
+
+**1. 先看退出码，判断断在哪一层**
+
+| 码 | 说明 | 下一步 |
+|---|---|---|
+| 3 | DLL 没加载起来 | 路径不对，或 `iGameAPI\` 子目录名不对 |
+| 4 | 导出函数找不到 | 修饰名变了 → 查导出表 |
+| 5 | 设备数是 0 | 结构体布局或 Device_Count 签名变了 |
+| 6 | 有设备但发不出去 | 发送链或报文格式变了 |
+| **0 但灯还亮** | **指令发出去了，固件不认** | 见下面「退出码 0 却没灭」 |
+
+**最容易误判的是最后一行。** 本项目最耗时的一个 bug 就是它：所有函数返回 `true`、退出码 `0`、日志显示 `calcMode` 从 0 变成 2，灯却纹丝不动。原因是厂商把流程拆成了「设状态」和「发状态」两半，只调前一半时**每一步都是成功的**，只是从来没往硬件写过东西。
+
+所以**退出码 0 不等于灯灭了**。判断成败要眼看硬件，不要相信返回值。
+
+**2. 用调试版看实际解析结果**
+
+```bash
+gcc -O2 -g -mwindows -DLEDOFF_DEBUG -o GpuLedOff.exe src/ledoff.c
+```
+
+跑完读 `C:\Users\Public\ledoff_trace.txt`，每一步都有记录：
+
+```
+worker start
+dir resolved              ← 参数解析出的 DLL 目录
+settings: default         ← 没读到 settings.ini，按"全关"处理
+gpu done
+init                      ← 主板 Init
+engine stopped
+count ok                  ← 枚举到设备数 > 0
+send: easy / sdata / gmsg / wdata ok    ← 四步发送链，缺任何一步都不会灭
+work done
+```
+
+看到 `count ok` 但没有 `wdata ok`，说明断在发送链中间。
+
+**2b. 退出码 0 却没灭，查这两处**
+
+指令发出去了、固件却不认，只有两种可能：
+
+- **结构体偏移变了。** 程序按旧的偏移去改 RGB 系数，改到了错误的位置——报文合法，内容却是"原样重发一遍满亮度"。按下面第 5 步重新定位 `O_CHANNEL` / `CHAN_STRIDE` / RGB 系数偏移。
+- **灯效模式不对。** 通道结构 +152 处是灯效模式（本机实测 `Sleep=0`、`EasyCalc=2`）。模式不同，"RGB 归零"未必等于全灭，可能要改成 Sleep 模式才彻底断掉。
+
+先用调试版确认 `count ok` 和 `wdata ok` 都在。两者都在而灯不灭，就只可能是上面两条。
+
+**3. 重新取导出表**
+
+```bash
+objdump -p iGameMBoard.dll | grep -i "iGameMBoard_\|setEasyCalc\|getMessageList\|writeData"
+```
+
+如果 `?writeData@iGameMBoard_B760W4@@...` 里的类名从 `B760W4` 变成了别的（比如 `Z790X5`），那就得把 `src/ledoff.c` 里那两个修饰名一起换掉。
+
+**4. 重新定位全局单例**
+
+在 `Set_EasyCalc` 的包装函数里找 `lea 0x1800????,%rcx`，那个地址减去 ImageBase 就是新的偏移，替换 `O_MBOARD_MGR`。
+
+**5. 重新定位结构体偏移**
+
+用调试版打印 `Get_Device_Info` 拿到的 28 KB 数据，找通道名（`"5V_1"` 这类 ASCII）出现的位置，反推 `O_CHANNEL` 与 `CHAN_STRIDE`；再在通道结构里找三个连续的 `1.0f`，那就是 RGB 系数。
+
+这一步没有捷径，只能对着 hexdump 看。
 
 ---
 
@@ -527,70 +646,6 @@ SYSTEM 身份 → 会话 0 → 没有 WinSta0\Default 桌面 → 不关联任何
 - **反汇编**：`objdump -d --start-address=... --stop-address=...`
 - **运行时验证**：Node + [koffi](https://koffi.dev/) 直接 FFI 调 DLL，比反复编译快得多
 - **崩溃定位**：w64devkit 自带的 gdb，`--batch -ex run -ex "thread apply all bt"`
-
----
-
-## 分析基准：DLL 指纹
-
-本项目所有偏移都基于下面这份二进制。**用之前先比一下 MD5**，不一致就说明布局可能已经变了。
-
-| DLL | 大小 | MD5 |
-|---|---|---|
-| iGameGCard.dll | 214,640 | `bc4af66b4f3ba1d8f4f6be1ce7258093` |
-| iGameMBoard.dll | 536,688 | `284d5332610f1d86c53de7bede505a65` |
-| iGameRGBDevice.dll | 211,568 | `8095158d67efa16490b3178b7f2eb508` |
-| iGameEasyCalc.dll | 291,952 | `c6569cab724856c4834fbb55cf5e5ff0` |
-| iGameUSBHID.dll | 254,576 | `3a985969a6a4ea3ae70cf7c7953460a8` |
-| iGameAPI.NVAPI.dll | 348,272 | `7ec795beab2b72b62d43175871f16a2b` |
-
-这些 DLL 没有版本资源（`FileVersion` 为空），所以只能用指纹定位，没法写"适用于 2.x.x"。
-
-核对自己的文件：
-
-```powershell
-Get-FileHash -Algorithm MD5 C:\path\to\iGameAPI\iGameMBoard.dll
-```
-
----
-
-## 失效之后怎么办
-
-换了一份 DLL、灯不灭了，按这个顺序查：
-
-**1. 先看退出码，判断断在哪一层**
-
-| 码 | 说明 | 下一步 |
-|---|---|---|
-| 3 | DLL 没加载起来 | 路径不对，或 `iGameAPI\` 子目录名不对 |
-| 4 | 导出函数找不到 | 修饰名变了 → 查导出表 |
-| 5 | 设备数是 0 | 结构体布局或 Device_Count 签名变了 |
-| 6 | 有设备但发不出去 | 发送链或报文格式变了 |
-
-**2. 用调试版看实际解析结果**
-
-```bash
-gcc -O2 -g -mwindows -DLEDOFF_DEBUG -o GpuLedOff.exe src/ledoff.c
-```
-
-跑完看 `C:\Users\Public\ledoff_trace.txt`，会记录每一步走到了哪里。
-
-**3. 重新取导出表**
-
-```bash
-objdump -p iGameMBoard.dll | grep -i "iGameMBoard_\|setEasyCalc\|getMessageList\|writeData"
-```
-
-如果 `?writeData@iGameMBoard_B760W4@@...` 里的类名从 `B760W4` 变成了别的（比如 `Z790X5`），那就得把 `src/ledoff.c` 里那两个修饰名一起换掉。
-
-**4. 重新定位全局单例**
-
-在 `Set_EasyCalc` 的包装函数里找 `lea 0x1800????,%rcx`，那个地址减去 ImageBase 就是新的偏移，替换 `O_MBOARD_MGR`。
-
-**5. 重新定位结构体偏移**
-
-用调试版打印 `Get_Device_Info` 拿到的 28 KB 数据，找通道名（`"5V_1"` 这类 ASCII）出现的位置，反推 `O_CHANNEL` 与 `CHAN_STRIDE`；再在通道结构里找三个连续的 `1.0f`，那就是 RGB 系数。
-
-这一步没有捷径，只能对着 hexdump 看。
 
 ---
 
