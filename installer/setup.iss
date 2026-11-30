@@ -14,7 +14,7 @@
 AppId={{9E4A1C2B-7F3D-4A85-B6C9-1D0E5F2A8B47}
 AppName={#AppNameCN}
 AppVersion={#AppVer}
-AppPublisher=Paco
+AppPublisher=Biercenter
 AppVerName={#AppNameCN} {#AppVer}
 DefaultDirName={commonappdata}\GpuLedOff
 DisableDirPage=yes
