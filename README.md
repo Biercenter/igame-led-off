@@ -79,6 +79,12 @@ gcc --version
 .\build.ps1
 ```
 
+如果提示「在此系统上禁止运行脚本」，用这个绕过（不改系统设置）：
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\build.ps1
+```
+
 产物在 `dist\`：
 
 ```
