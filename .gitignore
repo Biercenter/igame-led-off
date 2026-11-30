@@ -1,0 +1,19 @@
+# 编译产物
+dist/
+stage/
+out/
+*.exe
+*.o
+*.obj
+
+# 厂商 DLL —— 不允许进仓库
+iGameAPI/
+*.dll
+
+# 编辑器 / 系统
+.vs/
+.vscode/
+.idea/
+*.user
+Thumbs.db
+desktop.ini

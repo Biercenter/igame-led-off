@@ -1,0 +1,7 @@
+# 仓库内统一用 LF 存储；PowerShell 脚本按 Windows 习惯检出为 CRLF
+* text=auto eol=lf
+*.ps1 text eol=crlf
+*.iss text eol=crlf
+*.c   text eol=lf
+*.md  text eol=lf
+*.txt text eol=lf
