@@ -262,7 +262,7 @@ Register-ScheduledTask -TaskName 'GpuLedOff_Boot' -Action $act -Trigger $trg -Pr
 每台设备有三个状态，点一下立刻写配置并下发到硬件，没有「保存」按钮：
 
 ```
-显卡 LED　·　iGame RTX 5060 Ti 8G
+显卡 LED　·　iGame RTX 5060 Ti
   ( ) 关灯        ( ) 开灯（电光蓝）      ( ) 不接管（交给硬件）
 机箱风扇 / 主板 ARGB　·　七彩虹 战斧 B760M-F
   ( ) 关灯        ( ) 开灯（静态彩虹）    ( ) 不接管（交给主板控制器）
@@ -272,8 +272,7 @@ Register-ScheduledTask -TaskName 'GpuLedOff_Boot' -Action $act -Trigger $trg -Pr
 
 | 来源 | 注册表位置 | 处理 |
 |---|---|---|
-| 显卡型号 | `HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-...}\0000` 的 `DriverDesc` | 去掉 `NVIDIA GeForce ` 前缀，前面补 `iGame` |
-| 显存 | 同键下的 `HardwareInformation.qwMemorySize` | 8 GB 的卡报上来是 8546942976（7.96 GiB），所以四舍五入而不是截断 |
+| 显卡型号 | `HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-...}\0000` 的 `DriverDesc` | 去掉 `NVIDIA GeForce ` 前缀，前面补 `iGame`；不标显存容量 |
 | 主板型号 | `HKLM\HARDWARE\DESCRIPTION\System\BIOS` 的 `BaseBoardProduct` | `BATTLE-AX` 就是七彩虹战斧，替换成中文 |
 
 读不到就不显示型号，只留功能名；型号太长（超过 462 px）也会自动退回只显示功能名，保证不撑破分组框。

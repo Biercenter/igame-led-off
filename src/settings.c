@@ -145,34 +145,18 @@ static void load_models(void)
     g_gpu_model[0] = 0;
     g_mb_model[0] = 0;
 
-    /* 显卡：显示类驱动的 DriverDesc，例如 "NVIDIA GeForce RTX 5060 Ti"；
-     * 显存从 HardwareInformation.qwMemorySize 取，凑成 "iGame RTX 5060 Ti 8G" */
+    /* 显卡：显示类驱动的 DriverDesc，例如 "NVIDIA GeForce RTX 5060 Ti"，
+     * 去掉厂商前缀后补上 iGame；显存容量不标（不同批次的卡读出来会有零头） */
     if (reg_str(HKEY_LOCAL_MACHINE,
                 "SYSTEM\\CurrentControlSet\\Control\\Class\\"
                 "{4d36e968-e325-11ce-bfc1-08002be10318}\\0000",
                 "DriverDesc", desc, sizeof(desc))) {
         const char *p = desc;
-        unsigned long long bytes = 0;
-        unsigned gb;
-        HKEY k;
 
         if (_strnicmp(p, "NVIDIA ", 7) == 0) p += 7;
         if (_strnicmp(p, "GeForce ", 8) == 0) p += 8;
 
-        if (RegOpenKeyExA(HKEY_LOCAL_MACHINE,
-                          "SYSTEM\\CurrentControlSet\\Control\\Class\\"
-                          "{4d36e968-e325-11ce-bfc1-08002be10318}\\0000",
-                          0, KEY_READ, &k) == ERROR_SUCCESS) {
-            DWORD type = 0, sz = sizeof(bytes);
-            if (RegQueryValueExA(k, "HardwareInformation.qwMemorySize", NULL,
-                                 &type, (LPBYTE)&bytes, &sz) != ERROR_SUCCESS)
-                bytes = 0;
-            RegCloseKey(k);
-        }
-        /* 8 GB 的卡报上来是 8546942976（7.96 GiB），所以要四舍五入而不是截断 */
-        gb = (unsigned)((bytes + (1ull << 29)) / (1ull << 30));
-        if (gb) _snprintf(g_gpu_model, sizeof(g_gpu_model), "iGame %s %uG", p, gb);
-        else    _snprintf(g_gpu_model, sizeof(g_gpu_model), "iGame %s", p);
+        _snprintf(g_gpu_model, sizeof(g_gpu_model), "iGame %s", p);
         g_gpu_model[sizeof(g_gpu_model) - 1] = 0;
     }
 
