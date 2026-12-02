@@ -1,8 +1,12 @@
-# iGame 灯效开机自动关闭
+# iGame 灯效开机设置
 
-*Turn off the LED on a Colorful iGame graphics card and the motherboard ARGB (incl. CPU fan light) automatically at logon — a tiny Win32 replacement for the always-running iGame Center.*
+*Set the LED on a Colorful iGame graphics card and the motherboard ARGB (incl. CPU fan light) at logon — off, or a static rainbow — with a tiny Win32 replacement for the always-running iGame Center.*
 
-开机登录后自动关闭**七彩虹 iGame 显卡 LED** 与**主板 ARGB（含 CPU 风扇灯）**的小工具，不依赖 iGame Center。
+开机登录后按你的设置处理**七彩虹 iGame 显卡 LED** 与**主板 ARGB（含 CPU 风扇灯）**的小工具，不依赖 iGame Center、不常驻后台。
+
+每台设备三种状态：**关灯 / 开灯（静态彩虹）/ 不接管**。
+
+开灯时风扇是每把一整圈静态彩虹（红→黄→绿→青→蓝→紫），显卡那颗灯是电光蓝。
 
 完全离线、无后台常驻、不写日志、不留进程。执行约 1~2 秒后自行退出。
 
@@ -55,7 +59,8 @@ gcc -O2 -g -mwindows -DLEDOFF_DEBUG -o GpuLedOff.exe src/ledoff.c
 - [编译](#编译)
 - [组装运行环境](#组装运行环境)
 - [使用](#使用)
-- [两个必须知道的硬件特性](#两个必须知道的硬件特性)
+- [三个必须知道的硬件特性](#三个必须知道的硬件特性)
+- [为什么是 20 槽](#为什么是-20-槽)
 - [兼容性](#兼容性)
 - [退出码](#退出码)
 - [分析基准：DLL 指纹](#分析基准dll-指纹)
@@ -110,8 +115,11 @@ B760W4::writeData             hid_write 真正写给设备
 ## 目录结构
 
 ```
-src/ledoff.c            主程序：关灯逻辑 + 父子进程重试
-src/settings.c          设置窗口：选择关哪些灯
+src/ledoff.c            主程序：开灯/关灯/不接管 + 父子进程重试
+src/settings.c          设置窗口：三态单选，点一下立即下发
+src/settings.rc         资源：程序图标 + requireAdministrator 清单 + 版本信息
+src/app.manifest        清单：管理员权限 + Common-Controls v6 + DPI 感知
+src/app.ico             程序图标
 installer/setup.iss     Inno Setup 安装脚本
 installer/task.ps1      注册/删除开机任务（安装器调用，无窗口）
 build.ps1               一键编译
@@ -125,7 +133,7 @@ build.ps1               一键编译
 
 | 工具 | 用途 | 是否必需 |
 |---|---|---|
-| MinGW-w64（gcc） | 编译两个 exe | 必需 |
+| MinGW-w64（gcc + windres） | 编译两个 exe | 必需 |
 | Inno Setup 6 或 7 | 打安装包 | 可选 |
 
 推荐 [w64devkit](https://github.com/skeeto/w64devkit/releases)：单个 zip，解压即用，无需安装。
@@ -152,23 +160,30 @@ powershell -ExecutionPolicy Bypass -File .\build.ps1
 产物在 `dist\`：
 
 ```
-dist\GpuLedOff.exe       约 22 KB
-dist\LightSettings.exe   约 50 KB
+dist\GpuLedOff.exe       约 24 KB
+dist\LightSettings.exe   约 350 KB（图标和清单一起嵌进去）
 ```
 
-也可以手工编译：
+也可以手工编译（注意设置窗口要先过一遍资源，否则没有图标、也不会请求管理员）：
 
 ```bash
-gcc -O2 -s -mwindows            -o GpuLedOff.exe     src/ledoff.c
-gcc -O2 -s -municode -mwindows  -o LightSettings.exe src/settings.c
+cd src
+windres settings.rc -o settings_res.o
+gcc -O2 -s -mwindows            -o GpuLedOff.exe     ledoff.c \
+    -lshell32 -ladvapi32 -luser32 -lole32 -lgdi32 -lm
+gcc -O2 -s -municode -mwindows  -o LightSettings.exe settings.c settings_res.o \
+    -luser32 -lgdi32 -lshell32 -lcomctl32
 ```
 
-`-mwindows` 让程序不弹控制台窗口；`-municode` 是设置窗口用 `wWinMain` 所必需。
+`-mwindows` 让程序不弹控制台窗口；`-municode` 是设置窗口用 `wWinMain` 所必需；
+`settings_res.o` 里是图标 + `requireAdministrator` 清单，设置窗口靠它一次提权，
+否则每点一个选项都要单独弹 UAC。
 
 调试版（会把每一步写进 `C:\Users\Public\ledoff_trace.txt`）：
 
 ```bash
-gcc -O2 -g -mwindows -DLEDOFF_DEBUG -o GpuLedOff.exe src/ledoff.c
+gcc -O2 -g -mwindows -DLEDOFF_DEBUG -o GpuLedOff.exe ledoff.c \
+    -lshell32 -ladvapi32 -luser32 -lole32 -lgdi32 -lm
 ```
 
 正式版里跟踪代码被 `#ifdef` 编译掉，二进制中不存在写文件的路径。
@@ -244,29 +259,88 @@ Register-ScheduledTask -TaskName 'GpuLedOff_Boot' -Action $act -Trigger $trg -Pr
 
 ### 设置窗口
 
+每台设备有三个状态，点一下立刻写配置并下发到硬件，没有「保存」按钮：
+
 ```
-[x] 显卡 LED
-[x] 机箱风扇灯 / 主板 ARGB
+显卡 LED　·　iGame RTX 5060 Ti 8G
+  ( ) 关灯        ( ) 开灯（电光蓝）      ( ) 不接管（交给硬件）
+机箱风扇 / 主板 ARGB　·　七彩虹 战斧 B760M-F
+  ( ) 关灯        ( ) 开灯（静态彩虹）    ( ) 不接管（交给主板控制器）
 ```
 
-取消勾选 = 该设备不处理，交给硬件自己点亮。配置写在：
+标题里的型号是**运行时读出来的**，不用手写：
 
+| 来源 | 注册表位置 | 处理 |
+|---|---|---|
+| 显卡型号 | `HKLM\SYSTEM\CurrentControlSet\Control\Class\{4d36e968-...}\0000` 的 `DriverDesc` | 去掉 `NVIDIA GeForce ` 前缀，前面补 `iGame` |
+| 显存 | 同键下的 `HardwareInformation.qwMemorySize` | 8 GB 的卡报上来是 8546942976（7.96 GiB），所以四舍五入而不是截断 |
+| 主板型号 | `HKLM\HARDWARE\DESCRIPTION\System\BIOS` 的 `BaseBoardProduct` | `BATTLE-AX` 就是七彩虹战斧，替换成中文 |
+
+读不到就不显示型号，只留功能名；型号太长（超过 462 px）也会自动退回只显示功能名，保证不撑破分组框。
+
+「不接管」= 开机时不操作该设备，交给硬件自行点亮。配置写在：
 ```
 %LOCALAPPDATA%\GpuLedOff\settings.ini
 ```
 
+```ini
+[Lights]
+GpuMode=on          ; off / on / ignore
+BoardMode=on
+```
+
 （放在这里而不是安装目录，是因为 `C:\ProgramData` 下普通用户没有写权限。）
+
+设置窗口本身带 `requireAdministrator` 清单，打开时弹一次 UAC，之后所有操作都不再单独提权——
+因为显卡那条链路（NVAPI → I2C）没有管理员权限时 `Get_Device_Count` 会静默返回 0。
+
+#### 配色是写死的常量
+
+| 位置 | 值 | 说明 |
+|---|---|---|
+| 机箱彩虹 | 每 20 槽一圈，整体相位 +0.5 | 见下方「为什么是 20 槽」 |
+| 显卡单灯 | `RGB(81, 40, 255)` | 电光蓝；纯蓝紫的视亮度太低，加一点绿才不发闷 |
+
+想换颜色，改 `src/ledoff.c` 顶部的 `LIGHT_SAT` / `LIGHT_VAL` / `LIGHT_PHASE` / `GPU_RGB_*` 即可，
+风扇和显卡共用同一套饱和度与亮度。
 
 ---
 
-## 两个必须知道的硬件特性
+## 三个必须知道的硬件特性
 
-1. **机箱灯关闭后，软件层面没有可靠的恢复手段。**
-   能重新点亮，但只会是低亮度单色，不是出厂那个流转效果——灯效算法和逐颗颜色表没有接管。
-   想恢复出厂灯效只能彻底断电（关电源开关）再开机；单纯重启无效，因为主板控制器没掉电。
+1. **机箱灯的动画是软件逐帧推出来的，静态色才是常驻的。**
+   iGame Center 的流转/呼吸是把每帧颜色写进调色板再下发，服务一停灯就冻在原地。
+   本工具不下发动画，只下发一帧静态颜色，所以不需要常驻进程，关机重开也还在。
 
 2. **机箱灯的状态存在主板控制器里，跨重启保持。**
    冷启动（断电）后 BIOS 会重新点亮它；普通重启则保持上次的状态。
+
+3. **一颗风扇环只吃 20 个调色板槽位，不是 60。**
+   调色板 200 个 RGB = 10 条报文 × 20 色，每条报文固定带 20 个颜色。
+   按「一个通道 60 颗灯珠」铺 0→360° 的色环时，环上只会截到 1/3 圈，
+   看起来像「只有红→绿」——这是最容易误判的一处。正确做法是让色相以 20 槽为周期循环：
+
+   ```c
+   hue = ((i % 20) / 20.0) + LIGHT_PHASE;   /* 任意 20 槽窗口都是一整圈 */
+   ```
+
+---
+
+## 为什么是 20 槽
+
+一开始按 iGame Center 配置里的 `5V_1/5V_2/5V_3 各 60 颗` 理解，认为每个通道 60 颗灯珠，
+于是把 60 个槽位铺成一条 0→360° 的色环。结果风扇上只出现「红→橙→绿」，
+即整条色带的 1/3 —— 说明实际被消费的只有前 20 个槽位。
+
+反过来验算也一致：把色带压到 `0.42→0.92` 时，环上只剩青绿（`0.42→0.58`），
+同样是 1/3 的比例。所以：
+
+- 200 槽 = 10 条报文 × 20 色，报文才是真正的传输单位
+- 一把风扇环 = 20 颗 = 20 个槽位
+- 想让每把风扇都是完整彩虹，色相必须按 20 取模，而不是按 60 或 200
+
+把整圈旋转 180°（`LIGHT_PHASE = 0.5`）可以做到「黄落在原来蓝的位置」而完全不产生断层——
+纯旋转，色带本身没被改写。
 
 ---
 

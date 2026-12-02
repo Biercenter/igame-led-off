@@ -41,15 +41,28 @@ Ok "编译器：$ver"
 if (-not (Test-Path $Dist)) { New-Item -ItemType Directory -Path $Dist -Force | Out-Null }
 
 # ---------- 编译 ----------
-Write-Host "`n[1/2] 主程序" -ForegroundColor Cyan
+Write-Host "`n[1/3] 资源（图标 + 清单）" -ForegroundColor Cyan
+$windres = Join-Path (Split-Path $gcc -Parent) 'windres.exe'
+if (-not (Test-Path $windres)) { $windres = (Get-Command windres.exe -ErrorAction SilentlyContinue).Source }
+if (-not $windres) { Die '找不到 windres.exe（随 MinGW-w64 / w64devkit 一起提供）' }
+$res = Join-Path $Dist 'settings_res.o'
+Push-Location (Join-Path $Root 'src')
+& $windres settings.rc -o $res
+Pop-Location
+if ($LASTEXITCODE -ne 0) { Die '资源编译失败' }
+Ok ("settings_res.o  " + (Get-Item $res).Length + " 字节")
+
+Write-Host "`n[2/3] 主程序" -ForegroundColor Cyan
 $out1 = Join-Path $Dist 'GpuLedOff.exe'
-& $gcc -O2 -s -mwindows -o $out1 (Join-Path $Root 'src\ledoff.c')
+& $gcc -O2 -s -mwindows -o $out1 (Join-Path $Root 'src\ledoff.c') `
+    -lshell32 -ladvapi32 -luser32 -lole32 -lgdi32 -lm
 if ($LASTEXITCODE -ne 0) { Die '主程序编译失败' }
 Ok ("GpuLedOff.exe  " + (Get-Item $out1).Length + " 字节")
 
-Write-Host "`n[2/2] 设置窗口" -ForegroundColor Cyan
+Write-Host "`n[3/3] 设置窗口" -ForegroundColor Cyan
 $out2 = Join-Path $Dist 'LightSettings.exe'
-& $gcc -O2 -s -municode -mwindows -o $out2 (Join-Path $Root 'src\settings.c')
+& $gcc -O2 -s -municode -mwindows -o $out2 (Join-Path $Root 'src\settings.c') $res `
+    -luser32 -lgdi32 -lshell32 -lcomctl32 -ladvapi32
 if ($LASTEXITCODE -ne 0) { Die '设置窗口编译失败' }
 Ok ("LightSettings.exe  " + (Get-Item $out2).Length + " 字节")
 

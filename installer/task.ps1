@@ -62,7 +62,7 @@ try {
     $set = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -StartWhenAvailable -MultipleInstances Queue -ExecutionTimeLimit (New-TimeSpan -Minutes 5) -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1)
     $set.Hidden = $true
 
-    Register-ScheduledTask -TaskName $Task -Action $act -Trigger $trg -Principal $prn -Settings $set -Description 'Turn off iGame GPU LED and motherboard ARGB at logon' -Force -ErrorAction Stop | Out-Null
+    Register-ScheduledTask -TaskName $Task -Action $act -Trigger $trg -Principal $prn -Settings $set -Description 'Apply the iGame light setting at logon' -Force -ErrorAction Stop | Out-Null
 
     if (-not (Get-ScheduledTask -TaskName $Task -ErrorAction SilentlyContinue)) { exit 11 }
 } catch {

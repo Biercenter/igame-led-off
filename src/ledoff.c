@@ -19,6 +19,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <stdio.h>
+#include <math.h>
+#include <shellapi.h>
 
 typedef int  (__cdecl *FN_VOID_RINT)(void);
 typedef void (__cdecl *FN_VOID)(void);
@@ -42,13 +44,31 @@ typedef int  (__cdecl *FN_THIS_BOOL)(void *self);
 #define O_MBOARD_MGR   0x7d810
 #define O_MGR_DEVICES  8
 
+/* 颜色不在 28KB 结构里，而在设备对象内部的调色板数组：
+ * 200 个 RGB = 10 条报文 x 20 色；3 个通道各占 60 颗灯珠，
+ * 而一把风扇环只吃掉 20 颗 —— 即 60 = 3 把风扇串联 */
+#define O_PAL_PTR      0x24b28
+#define PAL_N          200
+#define LEDS_PER_CH    60
+#define LEDS_PER_FAN   20
+#define CH_USED        3
+
+/* 开灯时的观感：每把风扇一整圈彩虹，整体转 180°（黄落在原来蓝的位置） */
+#define LIGHT_SAT      0.98
+#define LIGHT_VAL      0.95
+#define LIGHT_PHASE    0.5     /* 180°：黄蓝位置对调，纯旋转不出断层 */
+/* 显卡单灯：电光蓝（候选 4，用户实测最满意） */
+#define GPU_RGB_R      81
+#define GPU_RGB_G      40
+#define GPU_RGB_B      255
+
 
 /* Diagnostics only. Compiled out of release builds so the program can never
  * write anything to disk: build with -DLEDOFF_DEBUG to enable. */
 #ifdef LEDOFF_DEBUG
 static void trace(const char *msg)
 {
-    FILE *f = fopen("C:\\Users\\Public\\ledoff_trace.txt", "a");
+    FILE *f = fopen("C:////Users////Public////ledoff_trace.txt", "a");
     if (!f) return;
     fprintf(f, "%lu %s\n", GetTickCount(), msg);
     fclose(f);
@@ -65,8 +85,13 @@ static void trace(const char *msg) { (void)msg; }
  *   [Lights]
  *   GpuOff=1
  *   BoardOff=1 */
-static int cfg_gpu_off   = 1;
-static int cfg_board_off = 1;
+/* 三态：0 = 关灯, 1 = 开灯, 2 = 不接管 */
+#define MODE_OFF     0
+#define MODE_ON      1
+#define MODE_IGNORE  2
+
+static int cfg_gpu_mode   = MODE_OFF;
+static int cfg_board_mode = MODE_OFF;
 
 static int key_is(const char *line, const char *key)
 {
@@ -80,7 +105,10 @@ static int value_of(const char *line)
     if (!p) return -1;
     p++;
     while (*p == ' ' || *p == '\t') p++;
-    return (*p == '0') ? 0 : 1;
+    if (_strnicmp(p, "on", 2) == 0)     return MODE_ON;
+    if (_strnicmp(p, "ignore", 6) == 0) return MODE_IGNORE;
+    if (*p == '0') return MODE_IGNORE;   /* 兼容老键：GpuOff=0 表示不接管 */
+    return MODE_OFF;
 }
 
 static void load_settings(const char *exeDir)
@@ -108,12 +136,19 @@ static void load_settings(const char *exeDir)
 
     while (fgets(line, sizeof(line), f)) {
         int v;
-        if (key_is(line, "GpuOff"))   { v = value_of(line); if (v >= 0) cfg_gpu_off = v; }
-        if (key_is(line, "BoardOff")) { v = value_of(line); if (v >= 0) cfg_board_off = v; }
+        /* 新键优先；老键只在没有新键时才生效，保证旧配置仍然能读 */
+        if (key_is(line, "GpuMode"))   { v = value_of(line); if (v >= 0) cfg_gpu_mode = v; }
+        else if (key_is(line, "BoardMode")) { v = value_of(line); if (v >= 0) cfg_board_mode = v; }
+        else if (key_is(line, "GpuOff")) {
+            v = value_of(line);
+            if (v >= 0 && v == MODE_IGNORE) cfg_gpu_mode = MODE_IGNORE;
+        } else if (key_is(line, "BoardOff")) {
+            v = value_of(line);
+            if (v >= 0 && v == MODE_IGNORE) cfg_board_mode = MODE_IGNORE;
+        }
     }
     fclose(f);
-    trace(cfg_gpu_off ? "settings: gpu=off" : "settings: gpu=skip");
-    trace(cfg_board_off ? "settings: board=off" : "settings: board=skip");
+    trace("settings loaded");
 }
 
 static HMODULE g_card = NULL;
@@ -146,7 +181,9 @@ static void get_api_dir(const char *argv0, char *out, size_t cch)
 
 /* ---------------------------------------------------------------- GPU ---- */
 
-static int gpu_off(const char *apiDir)
+static void hsv2rgb(double h, double s, double v, unsigned char *o);
+
+static int gpu_apply(const char *apiDir, int on)
 {
     char path[MAX_PATH];
     unsigned char *dev = NULL;
@@ -174,6 +211,16 @@ static int gpu_off(const char *apiDir)
         dev = (unsigned char *)calloc(1, DEV_BUF_SIZE + 256);
         rgb = (unsigned char *)calloc(1, 1024);      /* all zero = all black */
         if (!dev || !rgb) return 4;
+        if (on) {
+            /* 显卡只有一颗灯：电光蓝。纯蓝的视亮度太低（约绿色的 1/10），
+             * 加一点绿把蓝推成"电光"感，实测比纯蓝紫亮一档。 */
+            int k;
+            for (k = 0; k + 2 < 1024; k += 3) {
+                rgb[k]     = GPU_RGB_R;
+                rgb[k + 1] = GPU_RGB_G;
+                rgb[k + 2] = GPU_RGB_B;
+            }
+        }
 
         init();
         count = gcount();
@@ -335,30 +382,72 @@ static int board_setup(const char *apiDir)
     return b_obj ? 1 : 6;
 }
 
-static int board_send(void)
+/* 调色板：每把风扇（20 个槽位）一条完整色环；on==0 时全部写黑。
+ * 实测一把风扇环只承载 20 个槽位，60 个槽位 = 3 把风扇串联。 */
+static void fill_palette(unsigned char *pal, int on)
 {
     int i;
 
+    if (!on) { memset(pal, 0, PAL_N * 3); return; }
+
+    for (i = 0; i < PAL_N; i++) {
+        double hue = (double)(i % LEDS_PER_FAN) / (double)LEDS_PER_FAN + LIGHT_PHASE;
+        hue -= floor(hue);
+        hsv2rgb(hue, LIGHT_SAT, LIGHT_VAL, pal + i * 3);
+    }
+}
+
+static int board_send(int on)
+{
+    int i;
+    unsigned char *pal;
+
     if (!b_dev || !b_obj || !readable(b_obj, 64)) return 6;
 
-    /* black out every channel, then push the state into the engine */
+    /* 通道 RGB 浮点：开灯时给满，关灯时归零（保持与旧版一致） */
     for (i = 0; i < b_nch; i++) {
         unsigned char *ch = b_dev + O_CHANNEL + i * CHAN_STRIDE;
-        *(float *)(ch + O_CH_RGB + 0) = 0.0f;
-        *(float *)(ch + O_CH_RGB + 4) = 0.0f;
-        *(float *)(ch + O_CH_RGB + 8) = 0.0f;
+        float v = on ? 1.0f : 0.0f;
+        *(float *)(ch + O_CH_RGB + 0) = v;
+        *(float *)(ch + O_CH_RGB + 4) = v;
+        *(float *)(ch + O_CH_RGB + 8) = v;
     }
+
     trace("send: easy");
     b_easy(b_dev);
     trace("send: sdata");
-    b_sdata(b_obj);
-    trace("send: gmsg");          /* build colour data from the device state */
-    b_gmsg(b_obj);           /* pack it into 65-byte HID reports      */
+    b_sdata(b_obj);          /* 这一步会把调色板清零，所以填色必须放在它之后 */
+    b_gmsg(b_obj);           /* 先跑一次，让内部 vector 分配出来 */
+
+    pal = *(unsigned char **)((unsigned char *)b_obj + O_PAL_PTR);
+    if (!pal || !readable(pal, PAL_N * 3)) {
+        trace("palette unavailable");
+        return 6;
+    }
+    fill_palette(pal, on);
+
+    trace("send: gmsg");
+    b_gmsg(b_obj);           /* 这次才把颜色打进 65 字节报文 */
     {
         int w = b_wdata(b_obj);
         trace(w ? "send: wdata ok" : "send: wdata fail");
         return w ? 1 : 6;
     }
+}
+
+static void hsv2rgb(double h, double s, double v, unsigned char *o)
+{
+    double c = v * s, x = c * (1 - fabs(fmod(h * 6.0, 2.0) - 1)), m = v - c;
+    double r = 0, g = 0, b = 0;
+    if      (h < 1.0 / 6) { r = c; g = x; }
+    else if (h < 2.0 / 6) { r = x; g = c; }
+    else if (h < 3.0 / 6) { g = c; b = x; }
+    else if (h < 4.0 / 6) { g = x; b = c; }
+    else if (h < 5.0 / 6) { r = x; b = c; }
+    else                  { r = c; b = x; }
+    o[0] = (unsigned char)((r + m) * 255.0 + 0.5);
+    o[1] = (unsigned char)((g + m) * 255.0 + 0.5);
+    o[2] = (unsigned char)((b + m) * 255.0 + 0.5);
 }
 
 /* ------------------------------------------------------------- running ---- */
@@ -437,7 +526,7 @@ static int do_work(const char *apiDirIn)
     if (slash) *slash = 0;
     load_settings(exeDir);
 
-    if (!cfg_gpu_off && !cfg_board_off) {
+    if (cfg_gpu_mode == MODE_IGNORE && cfg_board_mode == MODE_IGNORE) {
         trace("nothing to do");
         return 0;
     }
@@ -445,15 +534,15 @@ static int do_work(const char *apiDirIn)
     SetDllDirectoryA(apiDir);
 
     gpu = 0;
-    if (cfg_gpu_off) {
-        gpu = gpu_off(apiDir);
+    if (cfg_gpu_mode != MODE_IGNORE) {
+        gpu = gpu_apply(apiDir, cfg_gpu_mode == MODE_ON);
         trace("gpu done");
     } else {
         trace("gpu skipped");
     }
 
     board = 0;
-    if (cfg_board_off) {
+    if (cfg_board_mode != MODE_IGNORE) {
         /* right after logon the USB HID device may not be enumerated yet */
         for (attempt = 0; attempt < 3; attempt++) {
             board = board_setup(apiDir);
@@ -462,7 +551,7 @@ static int do_work(const char *apiDirIn)
         }
         if (board == 1) {
             for (attempt = 0; attempt < 3; attempt++) {
-                if (board_send() == 1) { anyBoard = 1; break; }
+                if (board_send(cfg_board_mode == MODE_ON) == 1) { anyBoard = 1; break; }
                 Sleep(800);
             }
         }
@@ -477,6 +566,35 @@ static int do_work(const char *apiDirIn)
     else if (board == 5)             rc = 5;
     else                             rc = 6;
     return rc;
+}
+
+/* 显卡链路（NVAPI/I2C）必须管理员；主板链路不需要。
+ * 计划任务本身就是最高权限，只有设置界面手动触发时才需要自己提权。 */
+static int is_admin(void)
+{
+    BOOL ok = FALSE;
+    PSID grp = NULL;
+    SID_IDENTIFIER_AUTHORITY nt = { SECURITY_NT_AUTHORITY };
+    if (!AllocateAndInitializeSid(&nt, 2, SECURITY_BUILTIN_DOMAIN_RID,
+                                  DOMAIN_ALIAS_RID_ADMINS, 0, 0, 0, 0, 0, 0, &grp))
+        return 0;
+    CheckTokenMembership(NULL, grp, &ok);
+    FreeSid(grp);
+    return ok ? 1 : 0;
+}
+
+static void relaunch_elevated(void)
+{
+    SHELLEXECUTEINFOW sei;
+    wchar_t exe[MAX_PATH];
+    GetModuleFileNameW(NULL, exe, MAX_PATH);
+    memset(&sei, 0, sizeof(sei));
+    sei.cbSize = sizeof(sei);
+    sei.fMask = SEE_MASK_NOCLOSEPROCESS;
+    sei.lpVerb = L"runas";
+    sei.lpFile = exe;
+    sei.nShow = SW_HIDE;
+    if (ShellExecuteExW(&sei) && sei.hProcess) CloseHandle(sei.hProcess);
 }
 
 /* Kill-on-close job: if this launcher is terminated (task scheduler "End task",
@@ -518,6 +636,19 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE hPrev, LPSTR cmdLine, int show)
          * instead of unwinding through DLL_PROCESS_DETACH. */
         TerminateProcess(GetCurrentProcess(), (UINT)rc);
         return rc;
+    }
+
+    /* 需要动显卡时必须管理员，否则 NVAPI 枚举不到设备（返回 0 而不是报错） */
+    {
+        char exeDir[MAX_PATH], *slash;
+        GetModuleFileNameA(NULL, exeDir, sizeof(exeDir));
+        slash = strrchr(exeDir, '\\');
+        if (slash) *slash = 0;
+        load_settings(exeDir);
+        if (cfg_gpu_mode != MODE_IGNORE && !is_admin()) {
+            relaunch_elevated();
+            return 0;
+        }
     }
 
     /* Launcher: the vendor DLL has a startup race in Init that faults roughly
